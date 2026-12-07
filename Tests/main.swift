@@ -874,4 +874,342 @@ do {
     expect(permits(before) && !permits(after), "entering fullscreen before execution blocks a previously prepared action")
     expect(permits(evaluate([.windowed])), "leaving fullscreen re-enables ordinary close on a separate key")
 }
-print("PASS: \(checks) assertions; partial-batch recovery, uncertainty isolation, state reset and preserved features.")
+// —— 程序坞单击智能切换：纯逻辑覆盖（假 locator / 假元素，不依赖真实 AX）——
+
+final class StubDockLocator: DockIconLocator {
+    var result: DockLayout?
+    var calls = 0
+    init(_ result: DockLayout? = nil) { self.result = result }
+    func locate() -> DockLayout? { calls += 1; return result }
+}
+
+do {
+    let frame = CGRect(x: 100, y: 200, width: 60, height: 40)
+    let icon = DockIcon(frame: frame, title: "测试应用", subrole: "AXApplicationDockItem")
+    let ax = DockLayout(bounds: frame, icons: [icon], stampedAt: 0)
+    var estimated = DockLayout(bounds: frame, icons: [icon], stampedAt: 0)
+    estimated.estimated = true
+    expect(DockGeometry.hitMargin == 2, "dock hit margin is two points")
+    expect(DockGeometry.hitIcon(at: CGPoint(x: 130, y: 220), in: ax) == icon, "dock icon center is hit")
+    expect(DockGeometry.hitIcon(at: CGPoint(x: 98.5, y: 220), in: ax) == icon, "hit inside expanded margin")
+    expect(DockGeometry.hitIcon(at: CGPoint(x: 97, y: 220), in: ax) == nil, "hit beyond margin passes through")
+    expect(DockGeometry.hitIcon(at: CGPoint(x: 130, y: 197), in: ax) == nil, "vertical miss beyond margin passes through")
+    expect(DockGeometry.hitIcon(at: CGPoint(x: 130, y: 220), in: estimated) == icon, "estimated slot center is in confidence band")
+    expect(DockGeometry.hitIcon(at: CGPoint(x: 106, y: 220), in: estimated) == nil, "estimated slot edge is outside confidence band")
+    expect(DockGeometry.hitIcon(at: CGPoint(x: 101, y: 220), in: ax) == icon, "AX layout has no confidence band restriction")
+    expect(DockGeometry.inConfidenceBand(CGPoint(x: 130, y: 220), slot: frame), "central band accepts middle point")
+    expect(!DockGeometry.inConfidenceBand(CGPoint(x: 100, y: 200), slot: frame), "central band rejects slot corner")
+}
+
+do {
+    let horizontal = DockGeometry.evenSplit(bounds: CGRect(x: 10, y: 20, width: 300, height: 60), count: 3)
+    expect(horizontal.count == 3, "horizontal dock splits into all slots")
+    expect(horizontal[0] == CGRect(x: 10, y: 20, width: 100, height: 60), "horizontal first slot")
+    expect(horizontal[2] == CGRect(x: 210, y: 20, width: 100, height: 60), "horizontal last slot")
+    let vertical = DockGeometry.evenSplit(bounds: CGRect(x: 5, y: 0, width: 60, height: 240), count: 4)
+    expect(vertical.count == 4, "vertical dock splits into all slots")
+    expect(vertical[0] == CGRect(x: 5, y: 0, width: 60, height: 60), "vertical first slot")
+    expect(vertical[3] == CGRect(x: 5, y: 180, width: 60, height: 60), "vertical last slot")
+    expect(DockGeometry.evenSplit(bounds: .zero, count: 3).isEmpty, "empty dock bounds produce no slots")
+    expect(DockGeometry.evenSplit(bounds: CGRect(x: 0, y: 0, width: 100, height: 50), count: 0).isEmpty, "zero slot count produces no slots")
+}
+
+do {
+    let icon = DockIcon(frame: CGRect(x: 0, y: 0, width: 60, height: 60), title: "A", subrole: "AXApplicationDockItem")
+    let other = DockIcon(frame: CGRect(x: 60, y: 0, width: 60, height: 60), title: "B", subrole: "AXApplicationDockItem")
+    var session = DockClickSession()
+    expect(session.current == nil, "session starts with no press")
+    session.beginPress(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: 7)
+    let valid = session.endPress(location: CGPoint(x: 32, y: 31), time: 100.3, releasedIcon: icon)
+    expect(valid?.pid == 7 && valid?.time == 100, "short click keeps target pid and monotonic timestamp")
+    expect(session.current == nil, "completed press is consumed")
+    session.beginPress(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: 7)
+    expect(session.endPress(location: CGPoint(x: 35, y: 30), time: 100.3, releasedIcon: icon) == nil,
+           "displacement of five points is a drag, not a click")
+    session.beginPress(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: 7)
+    expect(session.endPress(location: CGPoint(x: 34.9, y: 30), time: 100.3, releasedIcon: icon)?.pid == 7,
+           "displacement below five points stays a click")
+    session.beginPress(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: 7)
+    expect(session.endPress(location: CGPoint(x: 30, y: 30), time: 100.6, releasedIcon: icon) == nil,
+           "press held for six tenths of a second is released untouched")
+    session.beginPress(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: 7)
+    expect(session.endPress(location: CGPoint(x: 30, y: 30), time: 100.59, releasedIcon: icon)?.pid == 7,
+           "press shorter than six tenths is a click")
+    session.beginPress(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: 7)
+    session.noteMovement(location: CGPoint(x: 36, y: 30))
+    expect(session.endPress(location: CGPoint(x: 36, y: 30), time: 100.2, releasedIcon: icon) == nil,
+           "drag event invalidates a pending press")
+    session.beginPress(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: 7)
+    session.noteMovement(location: CGPoint(x: 33, y: 30))
+    expect(session.endPress(location: CGPoint(x: 33, y: 30), time: 100.2, releasedIcon: icon)?.pid == 7,
+           "small movement below drag threshold is harmless")
+    session.beginPress(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: 7)
+    expect(session.endPress(location: CGPoint(x: 92, y: 30), time: 100.2, releasedIcon: other) == nil,
+           "release on a different icon is never a click")
+    var fresh = DockClickSession()
+    expect(fresh.endPress(location: CGPoint(x: 30, y: 30), time: 100, releasedIcon: icon) == nil,
+           "mouseUp without a press passes through")
+    session.beginPress(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: nil)
+    let anonymous = session.endPress(location: CGPoint(x: 30, y: 30), time: 100.2, releasedIcon: icon)
+    expect(anonymous != nil && anonymous?.pid == nil, "unresolved identity never yields a target pid")
+}
+
+do {
+    expect(DockClickPolicy.dragThreshold == 5 && DockClickPolicy.maxPressDuration == 0.6,
+           "click thresholds match drag and hold limits")
+    expect(DockClickPolicy.decide(targetPID: nil, frontmostPID: 100, ledgerCount: 2, busy: false) == .pass,
+           "unknown target passes through")
+    expect(DockClickPolicy.decide(targetPID: 100, frontmostPID: 100, ledgerCount: 0, busy: false) == .collapse(100),
+           "frontmost app collapses its windows")
+    expect(DockClickPolicy.decide(targetPID: 100, frontmostPID: 100, ledgerCount: 3, busy: false) == .collapse(100),
+           "frontmost app prefers collapse even with a ledger")
+    expect(DockClickPolicy.decide(targetPID: 100, frontmostPID: 200, ledgerCount: 1, busy: false) == .restore(100),
+           "background app with ledger restores")
+    expect(DockClickPolicy.decide(targetPID: 100, frontmostPID: 200, ledgerCount: 0, busy: false) == .pass,
+           "background app without ledger uses system activation")
+    expect(DockClickPolicy.decide(targetPID: 100, frontmostPID: 100, ledgerCount: 1, busy: true) == .pass,
+           "busy state passes every click through")
+    expect(DockClickPolicy.decide(targetPID: 100, frontmostPID: nil, ledgerCount: 1, busy: false) == .restore(100),
+           "unknown frontmost falls back to ledger decision")
+    expect(DockClickPolicy.decide(targetPID: 100, frontmostPID: nil, ledgerCount: 0, busy: false) == .pass,
+           "unknown frontmost without ledger passes through")
+}
+
+do {
+    var ledger = DockLedger<FakeWindow>()
+    expect(ledger.isEmpty, "dock ledger starts empty")
+    let access = FakeAccess(), first = FakeWindow(), second = FakeWindow()
+    access.applications[100] = [first, second]
+    let (_, saved) = engine(access).minimize([target(100)], cancelled: { false })
+    ledger.replace(with: saved)
+    expect(ledger.entries.count == 2 && !ledger.isEmpty, "dock ledger records minimized windows")
+    ledger.replace(with: Array(saved.prefix(1)))
+    expect(ledger.entries.count == 1 && ledger.entries[0].element === first, "new collapse replaces old dock record")
+    ledger.consumeRestore(pending: [])
+    expect(ledger.isEmpty, "successful restore clears dock ledger")
+    ledger.replace(with: saved)
+    ledger.consumeRestore(pending: Array(saved.prefix(1)))
+    expect(ledger.entries.count == 1 && ledger.entries[0].element === first, "partial restore keeps unresolved windows")
+}
+
+do {
+    let applications: [(pid: pid_t, name: String?)] = [(1, "A"), (2, "B"), (3, "B"), (4, nil)]
+    expect(DockIdentity.pid(title: "A", applications: applications) == 1, "unique app name resolves to pid")
+    expect(DockIdentity.pid(title: "B", applications: applications) == nil, "duplicate names are unresolved")
+    expect(DockIdentity.pid(title: nil, applications: applications) == nil, "missing title is unresolved")
+    expect(DockIdentity.pid(title: "C", applications: applications) == nil, "not running is unresolved")
+    expect(DockIdentity.pid(title: "", applications: applications) == nil, "empty title is unresolved")
+}
+
+do {
+    var cache = DockLayoutCache()
+    expect(cache.ttl == 1.5, "layout cache default time to live")
+    expect(!cache.valid(now: 100), "empty cache is invalid")
+    cache.store(DockLayout(bounds: .zero, icons: [], stampedAt: 100))
+    expect(cache.valid(now: 100) && cache.valid(now: 101.5), "fresh cache is reused within ttl")
+    expect(!cache.valid(now: 101.6), "cache expires after ttl")
+    expect(!cache.valid(now: 99.9), "future timestamp is never treated as valid")
+    cache.invalidate()
+    expect(!cache.valid(now: 101) && cache.layout == nil, "invalidate discards cached layout")
+}
+
+do {
+    let layout = DockLayout(bounds: .zero, icons: [], stampedAt: 100)
+    let primary = StubDockLocator(), fallback = StubDockLocator(layout)
+    var clock = 100.0
+    let controller = DockClickController(onCollapseApp: { _ in }, onRestoreApp: { _ in },
+        hasDockLedger: { _ in false }, frontmostPID: { nil }, isBusy: { false }, isEnabled: { true },
+        primary: primary, fallback: fallback, now: { clock })
+    expect(controller.resolvedLayout()?.stampedAt == 100, "approximate layout serves as fallback")
+    expect(primary.calls == 1 && fallback.calls == 1, "AX locator is tried before estimate")
+    expect(controller.resolvedLayout()?.stampedAt == 100 && primary.calls == 1, "cached layout avoids repeat reads")
+    clock += 2
+    _ = controller.resolvedLayout()
+    expect(primary.calls == 2, "expired cache triggers a fresh lookup")
+    controller.invalidateCache()
+    _ = controller.resolvedLayout()
+    expect(primary.calls == 3, "invalidate forces a fresh lookup")
+}
+
+do {
+    let layout = DockLayout(bounds: .zero, icons: [], stampedAt: 100)
+    let primary = StubDockLocator(layout), fallback = StubDockLocator()
+    let controller = DockClickController(onCollapseApp: { _ in }, onRestoreApp: { _ in },
+        hasDockLedger: { _ in false }, frontmostPID: { nil }, isBusy: { false }, isEnabled: { true },
+        primary: primary, fallback: fallback, now: { 100 })
+    expect(controller.resolvedLayout()?.stampedAt == 100 && fallback.calls == 0, "AX layout never downgrades to estimate")
+}
+
+do {
+    let access = FakeAccess(), globalWindow = FakeWindow(), dockWindow = FakeWindow(), untouched = FakeWindow()
+    access.applications[100] = [globalWindow]
+    access.applications[101] = [dockWindow]
+    access.applications[102] = [untouched]
+    let (_, globalSaved) = engine(access).minimize([target(100)], cancelled: { false })
+    let baseline = inspector(access).capture(saved: globalSaved, targets: [target(100)])
+    let (_, dockSaved) = engine(access).minimize([target(101)], cancelled: { false })
+    expect(dockSaved.count == 1 && dockWindow.minimized, "dock collapse minimizes only the target app")
+    expect(!untouched.minimized && untouched.writes.isEmpty, "other running apps are untouched")
+    expect(globalSaved.allSatisfy { $0.pid == 100 }, "global batch never absorbs a dock collapse")
+
+    var ledger = DockLedger<FakeWindow>()
+    ledger.replace(with: dockSaved)
+    expect(ledger.entries.count == 1, "dock ledger is independent from the global batch")
+    var accepted: [EngineSaved<FakeWindow>] = []
+    let (count, pending, _) = engine(access).restore(ledger.entries, cancelled: { false },
+                                                     onRestoreAccepted: { accepted.append($0) })
+    ledger.consumeRestore(pending: pending)
+    expect(count == 1 && pending.isEmpty && !dockWindow.minimized, "dock restore expands only its own ledger")
+    expect(accepted.count == 1 && accepted[0].restoreRequested, "accepted dock restore carries provenance")
+
+    let merged = baseline.mergingDockRestores(accepted, pid: 101)
+    expect(merged.ownRestores.count == 1 && merged.knownPIDs.contains(101), "dock restore merged into recovery baseline")
+    expect(merged.saved.count == baseline.saved.count && merged.saved[0].pid == 100,
+           "dock merge never clears or changes the global batch")
+    let scanTargets = [target(100), target(101)]
+    let unmarked = inspector(access).inspect(baseline, targets: scanTargets)
+    expect(unmarked.reset, "without provenance a dock restore looks like manual expansion")
+    let afterMerge = inspector(access).inspect(merged, targets: scanTargets)
+    expect(!afterMerge.reset, "merged provenance prevents global poll from mistaking dock restore")
+    expect(afterMerge.saved.count == 1 && afterMerge.saved[0].pid == 100, "global batch survives dock restore polling")
+    expect(afterMerge.baseline.ownRestores.isEmpty, "restore provenance is consumed after visible readback")
+    expect(!inspector(access).inspect(afterMerge.baseline, targets: scanTargets).reset,
+           "next poll keeps the restored window as a neutral baseline")
+    globalWindow.minimized = false
+    expect(inspector(access).inspect(afterMerge.baseline, targets: scanTargets).reset,
+           "genuine manual expansion still invalidates the global batch")
+}
+
+do {
+    let suiteName = "local.jingzhuo.tests.dockclick.\(UUID().uuidString)"
+    guard let defaults = UserDefaults(suiteName: suiteName) else {
+        fputs("FAIL: cannot create isolated preference suite\n", stderr); exit(1)
+    }
+    defaults.removePersistentDomain(forName: suiteName)
+    expect(DockClickPreference.key == "dockClickEnabled.v1", "dock click preference key")
+    expect(DockClickPreference.load(from: defaults), "missing preference defaults to enabled")
+    expect(defaults.object(forKey: DockClickPreference.key) == nil, "default read does not write anything")
+    DockClickPreference.save(false, to: defaults)
+    expect(!DockClickPreference.load(from: defaults), "disabled preference persists")
+    DockClickPreference.save(true, to: defaults)
+    expect(DockClickPreference.load(from: defaults), "enabled preference persists")
+    expect(!defaults.dictionaryRepresentation().keys.contains("showAppDock.v1"), "legacy dock icon key is never written")
+    defaults.removePersistentDomain(forName: suiteName)
+}
+
+// 回归：恢复失败项在再次收起时不得被 replace 全量覆盖丢失。
+do {
+    let access = FakeAccess(), failed = FakeWindow(), fresh = FakeWindow()
+    failed.minimized = true
+    failed.applyWrite = false
+    failed.writeError = .cannotComplete
+    access.applications[100] = [failed, fresh]
+
+    let (_, firstSaved) = engine(access).minimize([target(100)], cancelled: { false })
+    var ledger = DockLedger<FakeWindow>()
+    ledger.mergeCollapse(with: firstSaved, same: access.same)
+    expect(ledger.entries.count == 1 && ledger.entries[0].element === fresh, "first collapse records only visible window")
+
+    let failedSnapshot = EngineSaved(pid: 100, application: "测试应用 100", element: failed, confirmedMinimized: true)
+    let (_, pending, _) = engine(access).restore(ledger.entries + [failedSnapshot], cancelled: { false })
+    ledger.consumeRestore(pending: pending)
+    expect(pending.count == 1 && pending[0].element === failed, "failed restore stays minimized and pending")
+    expect(ledger.entries.count == 1 && ledger.entries[0].element === failed, "partial restore keeps the failed window in dock ledger")
+
+    fresh.minimized = false
+    let (_, secondSaved) = engine(access).minimize([target(100)], cancelled: { false })
+    expect(secondSaved.count == 1 && secondSaved[0].element === fresh, "already minimized failure is not saved again")
+    ledger.mergeCollapse(with: secondSaved, same: access.same)
+    expect(ledger.entries.count == 2, "second collapse merges instead of replacing the ledger")
+    expect(ledger.entries.filter { $0.element === failed }.count == 1, "failed restore item is retained exactly once")
+    expect(ledger.entries.filter { $0.element === fresh }.count == 1, "newly collapsed item is recorded exactly once")
+
+    // 同一窗口再次出现在 saved 中时覆盖旧快照，不堆积重复条目。
+    ledger.mergeCollapse(with: secondSaved, same: access.same)
+    expect(ledger.entries.count == 2, "repeated merge of the same window does not pile up entries")
+
+    failed.applyWrite = true; failed.writeError = .success
+    let (restored, cleared, _) = engine(access).restore(ledger.entries, cancelled: { false })
+    ledger.consumeRestore(pending: cleared)
+    expect(restored == 2 && cleared.isEmpty && ledger.isEmpty, "successful restore empties the merged ledger")
+
+    let (_, thirdSaved) = engine(access).minimize([target(100)], cancelled: { false })
+    ledger.mergeCollapse(with: thirdSaved, same: access.same)
+    expect(thirdSaved.count == 2 && ledger.entries.count == 2, "fresh batch after full restore has exactly two unique items")
+}
+
+// 回归：估算布局只给几何、不给身份，任何情况下都放行。
+do {
+    let slot = CGRect(x: 0, y: 0, width: 60, height: 60)
+    let estimated = DockLayout(bounds: slot, icons: [DockIcon(frame: slot, title: nil, subrole: nil)],
+                               stampedAt: 0, estimated: true)
+    let hit = DockGeometry.hitIcon(at: CGPoint(x: 30, y: 30), in: estimated)
+    expect(hit != nil && hit?.title == nil, "estimated slot hit carries no identity")
+    let guessedPID = hit.flatMap { DockIdentity.pid(title: $0.title, applications: [(100, "测试应用")]) }
+    expect(guessedPID == nil, "estimated slot never resolves a pid")
+    expect(DockClickPolicy.decide(targetPID: guessedPID, frontmostPID: 100, ledgerCount: 1, busy: false) == .pass,
+           "estimated layout click always passes through")
+}
+
+// 小工具核心逻辑：UUID、时间戳、随机字符串、JSON。
+do {
+    // UUID：数量与格式。
+    let hyphenated = ToolsCore.uuids(count: 5, hyphenated: true)
+    expect(hyphenated?.components(separatedBy: "\n").count == 5, "uuid count matches requested amount")
+    expect((hyphenated?.components(separatedBy: "\n").allSatisfy { $0.count == 36 && $0.filter { $0 == "-" }.count == 4 }) == true,
+           "hyphenated uuid line is 36 chars with 4 dashes")
+    let plain = ToolsCore.uuids(count: 3, hyphenated: false)
+    expect((plain?.components(separatedBy: "\n").allSatisfy { $0.count == 32 && !$0.contains("-") }) == true,
+           "plain uuid line is 32 chars without dashes")
+    expect(ToolsCore.uuids(count: 0, hyphenated: true) == nil, "uuid count 0 is rejected")
+    expect(ToolsCore.uuids(count: -3, hyphenated: true) == nil, "negative uuid count is rejected")
+    expect(ToolsCore.uuids(count: 1001, hyphenated: true) == nil, "oversized uuid count is rejected")
+
+    // 时间戳：秒与毫秒一致，格式行齐全。
+    let reference = Date(timeIntervalSince1970: 1765000000)
+    let text = ToolsCore.timestampText(at: reference)
+    expect(text.contains("Unix 秒级：1765000000"), "timestamp seconds match reference date")
+    expect(text.contains("Unix 毫秒级：1765000000000"), "timestamp milliseconds match reference date")
+    expect(text.contains("本地时间："), "timestamp text contains local time label")
+
+    // 随机字符串：长度、字符集、唯一性、参数校验。
+    let digits = ToolsCore.randomStrings(length: 20, count: 50, charset: .digits)
+    expect(digits?.components(separatedBy: "\n").count == 50, "random string count matches request")
+    expect((digits?.components(separatedBy: "\n").allSatisfy { $0.count == 20 && $0.allSatisfy { $0.isNumber } }) == true,
+           "digit-only strings stay within charset")
+    let symbols = ToolsCore.randomStrings(length: 64, count: 10, charset: .lettersDigitsSymbols)
+    expect(symbols?.components(separatedBy: "\n").contains { $0.contains(where: { "!\"#$%&'()*+,-./:;<=>?@[]^_`{|}~".contains($0) }) } ?? false,
+           "symbol charset can produce symbol characters")
+    let unique = Set(ToolsCore.randomStrings(length: 32, count: 200, charset: .lettersDigits)?.components(separatedBy: "\n") ?? [])
+    expect(unique.count == 200, "long random strings are practically unique")
+    expect(ToolsCore.RandomCharset.digits.characters.allSatisfy { $0.isNumber }, "digits charset has only digits")
+    expect(ToolsCore.RandomCharset.letters.characters.allSatisfy { $0.isLetter }, "letters charset has only letters")
+    expect(ToolsCore.randomStrings(length: 0, count: 1, charset: .digits) == nil, "zero length is rejected")
+    expect(ToolsCore.randomStrings(length: 8, count: 0, charset: .digits) == nil, "zero count is rejected")
+    expect(ToolsCore.randomStrings(length: 2000, count: 1, charset: .digits) == nil, "oversized length is rejected")
+
+    // JSON：格式化、压缩、中文保持、错误输入、顶层片段。
+    if case .formatted(let pretty) = ToolsCore.processJSON(#"{"name":"净桌","items":[1,2,3]}"#, pretty: true) {
+        expect(pretty.contains("\n  ") && pretty.contains("\"name\": \"净桌\""), "pretty json keeps 2-space indent and Chinese text")
+    } else { expect(false, "valid json pretty formatting succeeds") }
+    if case .compacted(let compact) = ToolsCore.processJSON(#"{"name": "净桌", "items": [1, 2, 3]}"#, pretty: false) {
+        expect(compact == #"{"name":"净桌","items":[1,2,3]}"#, "compacted json removes spaces exactly")
+    } else { expect(false, "valid json compaction succeeds") }
+    if case .invalid(let message) = ToolsCore.processJSON("{not json}", pretty: true) {
+        expect(!message.isEmpty, "invalid json reports an error message")
+    } else { expect(false, "invalid json is rejected") }
+    if case .invalid(let message) = ToolsCore.processJSON("   ", pretty: true) {
+        expect(!message.isEmpty, "empty json input is rejected")
+    } else { expect(false, "empty json input is rejected") }
+    if case .formatted(let fragment) = ToolsCore.processJSON("42", pretty: true) {
+        expect(fragment == "42", "top-level number fragment round-trips")
+    } else { expect(false, "top-level number fragment succeeds") }
+    if case .formatted(let fragment) = ToolsCore.processJSON(#""净桌""#, pretty: true) {
+        expect(fragment == #""净桌""#, "top-level string fragment round-trips with Chinese")
+    } else { expect(false, "top-level string fragment succeeds") }
+    if case .compacted(let fragment) = ToolsCore.processJSON("true", pretty: false) {
+        expect(fragment == "true", "top-level boolean fragment round-trips")
+    } else { expect(false, "top-level boolean fragment succeeds") }
+}
+
+print("PASS: \(checks) assertions; partial-batch recovery, uncertainty isolation, state reset, dock click policy, toolbox core and preserved features.")

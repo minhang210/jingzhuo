@@ -52,7 +52,8 @@ struct ShortcutRecorder: NSViewRepresentable {
         view.text = (kind == .windows ? model.shortcut : model.barsShortcut).display
         if (!model.isRecording || model.recordingKind != kind) && view.recording { view.cancelRecording() }
         if !view.recording { view.title = view.text }
-        view.isEnabled = !model.busy && !model.barsBusy && (kind == .windows || !model.barTargets.isEmpty)
+        view.isEnabled = !model.busy && !model.barsBusy
+            && (kind == .windows ? model.windowsHotKeyEnabled : (model.barsHotKeyEnabled && !model.barTargets.isEmpty))
         view.setAccessibilityLabel(kind == .windows ? "设置收起/展开窗口快捷键" : "设置隐藏/展开菜单栏和程序坞快捷键")
         view.setAccessibilityHelp("点击后按下新的组合键。Esc 取消。")
     }
@@ -124,88 +125,104 @@ struct SettingsView: View {
         .disabled(model.barsBusy || model.isRecording)
     }
 
+    private func hotKeyToggle(_ kind: ShortcutKind) -> some View {
+        let isOn = Binding<Bool>(
+            get: { kind == .windows ? model.windowsHotKeyEnabled : model.barsHotKeyEnabled },
+            set: { kind == .windows ? model.setWindowsHotKeyEnabled($0) : model.setBarsHotKeyEnabled($0) })
+        return Toggle(kind == .windows ? "启用收起/展开窗口快捷键" : "启用系统栏快捷键", isOn: isOn)
+            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+    }
+
     private func heading(_ title: String, kind: ShortcutKind, expanded: Binding<Bool>) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 7) {
-                fold(title, expanded: expanded)
-                Text(title).font(.system(size: 13, weight: .medium)).fixedSize()
-                Spacer(minLength: 0)
-                ShortcutRecorder(model: model, kind: kind).frame(width: 104, height: 32)
-            }
-            VStack(spacing: 6) {
-                HStack(spacing: 7) {
-                    fold(title, expanded: expanded)
-                    Text(title).font(.system(size: 13, weight: .medium))
-                    Spacer(minLength: 0)
-                }
-                HStack {
-                    Spacer()
-                    ShortcutRecorder(model: model, kind: kind).frame(width: 104, height: 32)
-                }
-            }
+        HStack(spacing: 7) {
+            fold(title, expanded: expanded)
+            Text(title).font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 0)
+            ShortcutRecorder(model: model, kind: kind).frame(width: 104, height: 32)
+            hotKeyToggle(kind)
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                AppLogo()
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("净桌").font(.system(size: 24, weight: .semibold))
-                    Text("收起纷扰，随时回来。")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 16) {
+                // MARK: 通用
+                card {
+                    HStack {
+                        Label("登录时启动", systemImage: "arrow.right.circle").font(.system(size: 13)).labelStyle(.titleOnly); Spacer()
+                        Toggle("登录时启动", isOn: Binding(get: { model.loginEnabled || model.loginApprovalNeeded }, set: model.setLogin))
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small).disabled(model.busy)
+                    }.frame(minHeight: 32)
+                    rowDivider
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("点按程序坞图标收起/恢复窗口").font(.system(size: 13))
+                            Text("仅普通左键单击生效；右键、拖拽不受影响")
+                                .font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Toggle("点按程序坞图标收起/恢复窗口",
+                               isOn: Binding(get: { model.dockClickEnabled }, set: { model.setDockClickEnabled($0) }))
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    }.frame(minHeight: 32)
+                    rowDivider
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("按 ESC 关闭最前窗口").font(.system(size: 13))
+                            Text("全局监听 ESC，仅关闭最前普通窗口；需要辅助功能权限")
+                                .font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Toggle("按 ESC 关闭最前窗口",
+                               isOn: Binding(get: { model.escCloseEnabled }, set: { model.setEscCloseEnabled($0) }))
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    }.frame(minHeight: 32)
                 }
-                Spacer(minLength: 0)
-            }
-            VStack(spacing: 9) {
-                HStack {
-                    Text("登录时启动").font(.system(size: 13)); Spacer()
-                    Toggle("登录时启动", isOn: Binding(get: { model.loginEnabled || model.loginApprovalNeeded }, set: model.setLogin))
-                        .labelsHidden().toggleStyle(.switch).controlSize(.small).disabled(model.busy)
-                }.frame(minHeight: 31)
-            }.padding(.top, 23)
 
-            Divider().padding(.top, 16).padding(.bottom, 15)
-            heading("收起/展开窗口", kind: .windows, expanded: $model.windowExpanded)
-            if model.isRecording && model.recordingKind == .windows { recordingHint }
-            if model.windowExpanded {
-                HStack(spacing: 6) {
-                    modeButton(.sequential); modeButton(.simultaneous); Spacer(minLength: 0)
-                }.padding(.leading, 31).padding(.top, 9)
-            }
-            Divider().padding(.top, 16).padding(.bottom, 15)
-            heading("隐藏/展开菜单栏和程序坞", kind: .bars, expanded: $model.barsExpanded)
-            if model.isRecording && model.recordingKind == .bars { recordingHint }
-            if model.barsExpanded {
-                HStack(spacing: 6) {
-                    targetButton("菜单栏", symbol: "menubar.rectangle", selected: model.barTargets.menuBar) {
-                        var targets = model.barTargets; targets.menuBar.toggle(); model.setBarTargets(targets)
+                // MARK: 收起/展开窗口
+                card {
+                    heading("收起/展开窗口", kind: .windows, expanded: $model.windowExpanded)
+                    if model.isRecording && model.recordingKind == .windows { recordingHint }
+                    if model.windowExpanded {
+                        HStack(spacing: 6) {
+                            modeButton(.sequential); modeButton(.simultaneous); Spacer(minLength: 0)
+                        }.padding(.leading, 4).padding(.top, 9)
                     }
-                    targetButton("程序坞", symbol: "dock.rectangle", selected: model.barTargets.dock) {
-                        var targets = model.barTargets; targets.dock.toggle(); model.setBarTargets(targets)
-                    }
-                    Spacer(minLength: 0)
-                }.padding(.leading, 31).padding(.top, 9)
-            }
-            Spacer(minLength: 22)
-            
-            if model.loginApprovalNeeded {
-                Button("批准登录项") { SMAppService.openSystemSettingsLoginItems() }
-                    .buttonStyle(.link).font(.system(size: 11)).padding(.bottom, 8)
-            }
-            HStack {
-                if model.trusted {
-                    Label("已授权", systemImage: "checkmark.circle").font(.system(size: 11)).foregroundStyle(.secondary)
-                } else {
-                    Button("授权控制窗口", action: model.openAccessibility)
-                        .buttonStyle(.link).font(.system(size: 11)).disabled(model.busy)
                 }
-                Spacer(minLength: 4)
-                Text("版本号：\(version)").font(.system(size: 11)).foregroundStyle(.secondary)
+
+                // MARK: 系统栏
+                card {
+                    heading("隐藏/展开菜单栏和程序坞", kind: .bars, expanded: $model.barsExpanded)
+                    if model.isRecording && model.recordingKind == .bars { recordingHint }
+                    if model.barsExpanded {
+                        HStack(spacing: 6) {
+                            targetButton("菜单栏", symbol: "menubar.rectangle", selected: model.barTargets.menuBar) {
+                                var targets = model.barTargets; targets.menuBar.toggle(); model.setBarTargets(targets)
+                            }
+                            targetButton("程序坞", symbol: "dock.rectangle", selected: model.barTargets.dock) {
+                                var targets = model.barTargets; targets.dock.toggle(); model.setBarTargets(targets)
+                            }
+                            Spacer(minLength: 0)
+                        }.padding(.leading, 4).padding(.top, 9)
+                    }
+                }
+
+                if model.loginApprovalNeeded {
+                    Button("批准登录项") { SMAppService.openSystemSettingsLoginItems() }
+                        .buttonStyle(.link).font(.system(size: 11)).padding(.bottom, 2)
+                }
+                HStack {
+                    if model.trusted {
+                        Label("已授权", systemImage: "checkmark.circle").font(.system(size: 11)).foregroundStyle(.secondary)
+                    } else {
+                        Button("授权控制窗口", action: model.openAccessibility)
+                            .buttonStyle(.link).font(.system(size: 11)).disabled(model.busy)
+                    }
+                    Spacer(minLength: 4)
+                    Text("版本号：\(version)").font(.system(size: 11)).foregroundStyle(.secondary)
+                }.padding(.top, 2)
             }
-        }
-        .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 19)
-        .frame(minWidth: 294, idealWidth: 400).frame(minHeight: 352)
+            .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 16)
+        .frame(minWidth: 294, idealWidth: 460).frame(minHeight: 300)
         .background(Color(nsColor: .windowBackgroundColor))
         .alert("操作未完成", isPresented: $model.showErrorAlert) {
             if !model.trusted { Button("窗口控制授权", action: model.openAccessibility) }
@@ -213,6 +230,20 @@ struct SettingsView: View {
             Button("知道了", role: .cancel) {}
         } message: { Text(model.message) }
         .onAppear { model.updateLoginStatus() }
+    }
+
+    private func card<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            content()
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08)))
+    }
+
+    private var rowDivider: some View {
+        Divider().padding(.horizontal, -14).opacity(0.75)
     }
 
     private var recordingHint: some View {

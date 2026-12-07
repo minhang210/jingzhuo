@@ -554,3 +554,33 @@ final class CancellationFlag {
     func cancel() { lock.lock(); value = true; lock.unlock() }
     var cancelled: Bool { lock.lock(); defer { lock.unlock() }; return value }
 }
+
+// 程序坞单击按应用（pid）独立记账；与全局 ⌘D 批次完全分开，互不清对方记录。
+struct DockLedger<Element> {
+    private(set) var entries: [EngineSaved<Element>] = []
+    var isEmpty: Bool { entries.isEmpty }
+    mutating func replace(with entries: [EngineSaved<Element>]) { self.entries = entries }
+    mutating func consumeRestore(pending: [EngineSaved<Element>]) { entries = pending }
+    // 再次收起时保留上次恢复失败、仍处于最小化状态的窗口；同 pid 且同一窗口的
+    // 新快照覆盖旧记录，避免重复堆积或丢失恢复入口。
+    mutating func mergeCollapse(with incoming: [EngineSaved<Element>], same: (Element, Element) -> Bool) {
+        for item in incoming {
+            if let index = entries.firstIndex(where: { $0.pid == item.pid && same($0.element, item.element) }) {
+                entries[index] = item
+            } else {
+                entries.append(item)
+            }
+        }
+    }
+}
+
+extension RecoveryBaseline {
+    // 程序坞恢复出的窗口并入 ownRestores，防止全局轮询把它们当作用户手动展开而清空批次。
+    // 仅扩展 ownRestores/knownPIDs；saved（全局批次）原样保留。
+    func mergingDockRestores(_ accepted: [EngineSaved<Element>], pid: pid_t) -> RecoveryBaseline {
+        var copy = self
+        copy.ownRestores.append(contentsOf: accepted)
+        copy.knownPIDs.insert(pid)
+        return copy
+    }
+}

@@ -19,6 +19,10 @@ final class AppModel: ObservableObject {
     @Published var recoverableCount = 0
     @Published var nextAction: WindowToggleAction = .minimize
     @Published private(set) var minimizeMode = MinimizeMode.load(from: .standard)
+    @Published private(set) var dockClickEnabled = DockClickPreference.load(from: .standard)
+    @Published private(set) var escCloseEnabled = UserDefaults.standard.object(forKey: "escCloseEnabled.v1") as? Bool ?? false
+    @Published private(set) var windowsHotKeyEnabled = UserDefaults.standard.object(forKey: "windowsHotKeyEnabled.v1") as? Bool ?? true
+    @Published private(set) var barsHotKeyEnabled = UserDefaults.standard.object(forKey: "barsHotKeyEnabled.v1") as? Bool ?? true
     @Published var loginEnabled = false
     @Published var loginApprovalNeeded = false
     @Published var showErrorAlert = false
@@ -37,6 +41,10 @@ final class AppModel: ObservableObject {
     var onStateChanged: (() -> Void)?
     private var hotKey: GlobalHotKey?
     private var barsHotKey: GlobalHotKey?
+    private var dockClickController: DockClickController?
+    private var escapeMonitor: EscapeCloseMonitor?
+    private var dockLedgers: [pid_t: DockLedger<AXUIElement>] = [:]
+    private var dockBusy = false
     private let barsQueue = DispatchQueue(label: "local.jingzhuo.system-bars", qos: .userInitiated)
     private var permissionTimer: Timer?
     private var recoveryTimer: Timer?
@@ -66,28 +74,45 @@ final class AppModel: ObservableObject {
             let hotKey = try GlobalHotKey()
             self.hotKey = hotKey
             hotKey.action = { [weak self] in self?.toggleWindows() }
-            try hotKey.register(shortcut)
-            shortcutReady = true
+            if windowsHotKeyEnabled {
+                try hotKey.register(shortcut)
+                shortcutReady = true
+            }
         } catch { setMessage(error.localizedDescription, error: true) }
         do {
             let barsKey = try GlobalHotKey(signature: 0x4A5A4252)
             barsHotKey = barsKey
             barsKey.action = { [weak self] in self?.toggleSystemBars() }
-            if !barTargets.isEmpty {
+            if barsHotKeyEnabled && !barTargets.isEmpty {
                 guard !barsShortcut.matches(shortcut) else { throw ShortcutError.occupied }
                 try barsKey.register(barsShortcut)
                 barsShortcutReady = true
             }
         } catch { setMessage(error.localizedDescription, error: true) }
         updateLoginStatus()
-        // ESC remains in the source for future compatibility work, but this version
-        // has no monitor instance or global keyboard tap, even for existing users.
-        UserDefaults.standard.set(false, forKey: "escCloseEnabled.v1")
+        // ESC 关闭窗口：默认关闭，作为设置中的显式开关启用；只有用户打开过才恢复监听。
+        if escCloseEnabled, trusted { startEscapeMonitor(quiet: true) }
         UserDefaults.standard.removeObject(forKey: "showAppDock.v1")
+        dockClickController = DockClickController(
+            onCollapseApp: { [weak self] pid in self?.collapseAppForDock(pid: pid) },
+            onRestoreApp: { [weak self] pid in self?.restoreAppForDock(pid: pid) },
+            hasDockLedger: { [weak self] pid in self?.hasDockLedger(pid: pid) ?? false },
+            frontmostPID: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+            isBusy: { [weak self] in
+                guard let self else { return true }
+                return self.busy || self.barsBusy || self.dockBusy || self.isRecording
+            },
+            isEnabled: { [weak self] in self?.dockClickEnabled ?? false })
+        if dockClickEnabled { dockClickController?.start() }
         permissionTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
             guard let self else { return }
             let newValue = AXIsProcessTrusted()
-            if self.trusted != newValue { self.trusted = newValue }
+            if self.trusted != newValue {
+                self.trusted = newValue
+                if newValue {
+                    if self.dockClickEnabled { self.dockClickController?.start() }
+                } else { self.dockClickController?.stop() }
+            }
         }
         observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.endRecording()
@@ -99,6 +124,13 @@ final class AppModel: ObservableObject {
                 self?.checkRecovery()
             })
         }
+        // 应用退出后清掉其程序坞账本，并使缓存的布局立即失效。
+        workspaceObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+                guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+                self?.dockLedgers[app.processIdentifier] = nil
+                self?.dockClickController?.invalidateCache()
+            })
         recoveryTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
             self?.checkRecovery()
         }
@@ -142,8 +174,8 @@ final class AppModel: ObservableObject {
         guard !value.matches(shortcut) else { setMessage("两组快捷键不能相同，请换一组。", error: true); return false }
         do {
             guard value.isValid else { throw ShortcutError.invalid }
-            if !barTargets.isEmpty { try barsHotKey.register(value) }
-            barsShortcut = value; barsShortcutReady = !barTargets.isEmpty
+            if barsHotKeyEnabled && !barTargets.isEmpty { try barsHotKey.register(value) }
+            barsShortcut = value; barsShortcutReady = barsHotKeyEnabled && !barTargets.isEmpty
             if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: Self.barsShortcutKey) }
             setMessage("系统栏快捷键已保存：\(value.display)。")
             return true
@@ -166,6 +198,156 @@ final class AppModel: ObservableObject {
             if let data = try? JSONEncoder().encode(targets) { UserDefaults.standard.set(data, forKey: "barTargets.v1") }
             onStateChanged?()
         } catch { setMessage(error.localizedDescription, error: true) }
+    }
+
+    // MARK: - 程序坞单击智能切换（按应用独立账本）
+
+    func setDockClickEnabled(_ value: Bool) {
+        guard dockClickEnabled != value else { return }
+        dockClickEnabled = value
+        DockClickPreference.save(value)
+        if value { dockClickController?.start() } else { dockClickController?.stop() }
+    }
+
+    // MARK: - 快捷键开关（关闭后不再监听全局快捷键，偏好保留）
+
+    func setWindowsHotKeyEnabled(_ value: Bool) {
+        guard windowsHotKeyEnabled != value else { return }
+        windowsHotKeyEnabled = value
+        UserDefaults.standard.set(value, forKey: "windowsHotKeyEnabled.v1")
+        do {
+            if value {
+                try hotKey?.register(shortcut)
+                shortcutReady = true
+            } else {
+                hotKey?.unregister()
+                shortcutReady = false
+            }
+        } catch { setMessage(error.localizedDescription, error: true) }
+    }
+
+    func setBarsHotKeyEnabled(_ value: Bool) {
+        guard barsHotKeyEnabled != value else { return }
+        barsHotKeyEnabled = value
+        UserDefaults.standard.set(value, forKey: "barsHotKeyEnabled.v1")
+        do {
+            if value {
+                if !barTargets.isEmpty {
+                    try barsHotKey?.register(barsShortcut)
+                    barsShortcutReady = true
+                }
+            } else {
+                barsHotKey?.unregister()
+                barsShortcutReady = false
+            }
+        } catch { setMessage(error.localizedDescription, error: true) }
+    }
+
+    // MARK: - ESC 关闭最前窗口（显式开关，默认关闭）
+
+    func setEscCloseEnabled(_ value: Bool) {
+        guard escCloseEnabled != value else { return }
+        escCloseEnabled = value
+        UserDefaults.standard.set(value, forKey: "escCloseEnabled.v1")
+        if value {
+            guard trusted else { escCloseEnabled = false; UserDefaults.standard.set(false, forKey: "escCloseEnabled.v1"); setMessage(EscapeCloseError.permission.localizedDescription, error: true); return }
+            startEscapeMonitor(quiet: false)
+        } else {
+            escapeMonitor?.stop(); escapeMonitor = nil
+        }
+    }
+
+    private func startEscapeMonitor(quiet: Bool) {
+        guard escapeMonitor == nil else { return }
+        let monitor = EscapeCloseMonitor()
+        monitor.onFailure = { [weak self] text in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.escCloseEnabled = false
+                UserDefaults.standard.set(false, forKey: "escCloseEnabled.v1")
+                self.escapeMonitor?.stop(); self.escapeMonitor = nil
+                self.setMessage(text, error: true)
+            }
+        }
+        monitor.onIssue = { [weak self] text in
+            DispatchQueue.main.async { self?.setMessage(text) }
+        }
+        do {
+            try monitor.start()
+            escapeMonitor = monitor
+            if !quiet { setMessage("已开启：按 ESC 关闭最前普通窗口。") }
+        } catch {
+            if !quiet { setMessage(error.localizedDescription, error: true) }
+        }
+    }
+
+    func hasDockLedger(pid: pid_t) -> Bool {
+        !(dockLedgers[pid]?.isEmpty ?? true)
+    }
+
+    func collapseAppForDock(pid: pid_t) {
+        guard dockClickEnabled, !dockBusy, !busy, !isRecording else { return }
+        guard let app = NSWorkspace.shared.runningApplications.first(where: {
+            $0.processIdentifier == pid && !$0.isTerminated
+        }) else { return }
+        dockBusy = true
+        // 丢弃进行中的全局观察，避免它的结果覆盖稍后的程序坞恢复合并。
+        invalidateRecoveryCheck()
+        let target = WindowTarget(pid: pid, name: app.localizedName ?? "应用 \(pid)", isHidden: app.isHidden)
+        queue.async {
+            let access = AXWindowAccess()
+            let (_, saved) = WindowEngine(access: access).minimize([target], cancelled: { false })
+            DispatchQueue.main.async {
+                let hadLedger = self.hasDockLedger(pid: pid)
+                self.dockClickController?.invalidateCache()
+                if saved.isEmpty {
+                    // 已在最前且没有可收起窗口：账本非空时转为恢复，不清空账本。
+                    self.dockBusy = false
+                    if hadLedger { self.restoreAppForDock(pid: pid) }
+                    return
+                }
+                var ledger = self.dockLedgers[pid] ?? DockLedger()
+                // 上次恢复失败、仍处于最小化的窗口不进 saved，必须原样保留在账本中。
+                ledger.mergeCollapse(with: saved, same: access.same)
+                self.dockLedgers[pid] = ledger
+                self.dockBusy = false
+            }
+        }
+    }
+
+    func restoreAppForDock(pid: pid_t) {
+        guard dockClickEnabled, !dockBusy, !busy, !isRecording else { return }
+        guard let ledger = dockLedgers[pid], !ledger.isEmpty else { return }
+        guard let app = NSWorkspace.shared.runningApplications.first(where: {
+            $0.processIdentifier == pid && !$0.isTerminated
+        }) else {
+            dockLedgers[pid] = nil
+            dockClickController?.invalidateCache()
+            return
+        }
+        dockBusy = true
+        invalidateRecoveryCheck()
+        // 前置激活：目标应用先到前台，恢复动画与窗口前置一起完成。
+        app.activate(options: [.activateIgnoringOtherApps])
+        let saved = ledger.entries
+        queue.async {
+            var accepted: [EngineSaved<AXUIElement>] = []
+            let (_, pending, _) = WindowEngine(access: AXWindowAccess()).restore(saved, cancelled: { false },
+                onRestoreAccepted: { accepted.append($0) })
+            // 合并先于同一串行队列中后续的全局观察任务完成，避免恢复出的窗口
+            // 在写入来源标记前被判为用户手动展开（主线程当前未等待本队列）。
+            DispatchQueue.main.sync {
+                if let baseline = self.recoveryBaseline {
+                    self.recoveryBaseline = baseline.mergingDockRestores(accepted, pid: pid)
+                }
+            }
+            DispatchQueue.main.async {
+                self.dockLedgers[pid]?.consumeRestore(pending: pending)
+                if self.dockLedgers[pid]?.isEmpty ?? true { self.dockLedgers[pid] = nil }
+                self.dockBusy = false
+                self.dockClickController?.invalidateCache()
+            }
+        }
     }
 
     func toggleSystemBars() {
@@ -207,7 +389,7 @@ final class AppModel: ObservableObject {
     }
 
     func toggleWindows() {
-        guard !busy, !isRecording else { return }
+        guard !busy, !isRecording, !dockBusy else { return }
         // A partial result is informational; it cannot capture the next shortcut.
         showErrorAlert = false
         guard !lastBatch.windows.isEmpty else { minimizeAll(); return }
@@ -241,7 +423,7 @@ final class AppModel: ObservableObject {
     }
 
     private func checkRecovery(followUp: RecoveryFollowUp? = nil) {
-        guard !busy, !isRecording, !lastBatch.windows.isEmpty else { return }
+        guard !busy, !isRecording, !dockBusy, !lastBatch.windows.isEmpty else { return }
         guard AXIsProcessTrusted() else {
             if followUp != nil { setMessage("请先在系统设置中允许净桌控制窗口。", error: true) }
             return
@@ -301,7 +483,7 @@ final class AppModel: ObservableObject {
 
     func minimizeAll() {
         guard !busy else { return }
-        guard !isRecording else { return }
+        guard !isRecording, !dockBusy else { return }
         trusted = AXIsProcessTrusted()
         guard trusted else { setMessage("请先在系统设置 → 隐私与安全性 → 辅助功能中允许“净桌”。", error: true); return }
         invalidateRecoveryCheck()
@@ -354,6 +536,8 @@ final class AppModel: ObservableObject {
                     }
                     self.lastBatch.replace(with: batch)
                     self.busy = false; self.cancellation = nil
+                    // 窗口布局已变化，程序坞几何缓存立即失效。
+                    self.dockClickController?.invalidateCache()
                     self.updateRecoveryCount()
                     let hint = batch.isEmpty ? "" : " 再按同一快捷键，仅恢复上次收起的窗口。"
                     self.setMessage(finalReport.summary + hint, error: finalReport.failed > 0 || finalReport.interrupted, presentAlert: false)
@@ -364,7 +548,7 @@ final class AppModel: ObservableObject {
     }
 
     func restoreWindows() {
-        guard !busy, !isRecording, !lastBatch.windows.isEmpty else { return }
+        guard !busy, !isRecording, !dockBusy, !lastBatch.windows.isEmpty else { return }
         // This explicit menu action restores only the saved batch, even while
         // discovery of unrelated apps is slow or unavailable.
         showErrorAlert = false
@@ -372,7 +556,7 @@ final class AppModel: ObservableObject {
     }
 
     private func performRestore() {
-        guard !busy, !isRecording, !lastBatch.windows.isEmpty else { return }
+        guard !busy, !isRecording, !dockBusy, !lastBatch.windows.isEmpty else { return }
         trusted = AXIsProcessTrusted()
         guard trusted else { setMessage("恢复其他应用窗口也需要“辅助功能”权限，请先授权。", error: true); return }
         invalidateRecoveryCheck()
@@ -409,6 +593,7 @@ final class AppModel: ObservableObject {
                     self.lastBatch.finishRestore(pending: baseline.saved.map { .external($0) } + ownPending.map { .local($0) })
                     self.details = details
                     self.busy = false; self.cancellation = nil; self.updateRecoveryCount()
+                    self.dockClickController?.invalidateCache()
                     let remaining = self.lastBatch.windows.count
                     let suffix = remaining == 0 ? "。下次按快捷键将开始新一轮收起。" : "，仍有 \(remaining) 个窗口待恢复，再按快捷键重试。"
                     self.setMessage("已恢复上次的 \(restored) 个窗口" + suffix, error: remaining > 0, presentAlert: false)
@@ -445,6 +630,8 @@ final class AppModel: ObservableObject {
 
     func stop() {
         invalidateRecoveryCheck()
+        dockClickController?.stop()
+        escapeMonitor?.stop(); escapeMonitor = nil
         recoveryTimer?.invalidate()
         cancellation?.cancel(); hotKey?.stop(); barsHotKey?.stop(); permissionTimer?.invalidate()
         for observer in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
