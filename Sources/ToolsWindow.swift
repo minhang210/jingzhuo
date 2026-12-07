@@ -124,7 +124,8 @@ struct MainTabsView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(minWidth: 340, minHeight: 470)
+        .frame(minWidth: 340, minHeight: 300)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var tabBar: some View {
@@ -135,7 +136,7 @@ struct MainTabsView: View {
         }
         .padding(.horizontal, 16)
         .padding(.top, 10)
-        .padding(.bottom, 10)
+        .padding(.bottom, 2)
     }
 
     private func tabButton(_ title: String, tab: AppTab) -> some View {
@@ -238,13 +239,16 @@ struct ToolsView: View {
                 Text("数量").padding(.leading, 8)
                 TextField("1", text: $model.randomCount).frame(width: 60)
                 Text("个")
-                Spacer()
+                Spacer(minLength: 0)
+            }
+            HStack {
                 Text("字符集")
                 Picker("字符集", selection: $model.randomCharset) {
                     ForEach(ToolsCore.RandomCharset.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 .labelsHidden()
-                .frame(width: 190)
+                .frame(maxWidth: 240)
+                Spacer(minLength: 0)
             }
             hint("每行生成一条随机字符串，使用系统安全随机源。")
             outputBox("生成结果", text: $model.randomOutput)

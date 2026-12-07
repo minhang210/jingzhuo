@@ -1,6 +1,6 @@
 # 净桌
 
-轻量 macOS 菜单栏工具，当前版本 **0.8.0**。使用 Swift、AppKit 和 SwiftUI，无第三方依赖，目标系统为 macOS 13 或更新版本。
+轻量 macOS 菜单栏工具，当前版本 **0.8.4**。使用 Swift、AppKit 和 SwiftUI，无第三方依赖，目标系统为 macOS 13 或更新版本。
 
 [下载最新版](https://github.com/minhang210/jingzhuo/releases/latest) · [更新记录](CHANGELOG.md)
 
@@ -63,6 +63,10 @@ JINGZHUO_UNIVERSAL=1 zsh build.sh
 
 构建结果默认为 `dist/净桌.app`。`build.sh` 可接收输出目录参数，`JINGZHUO_BUILD_DIR` 可指定构建缓存目录。测试输出中的断言数量与通过结果，以当前源码实际执行为准；每版实际验证范围记录在对应 Release 中。
 
+## 0.8.4 验证范围
+
+380 项逻辑断言通过。本机 macOS 真机验证：两页签来回切换窗口无遮挡、净桌页页签下空白收紧（根因为弹性 frame 垂直居中，已改顶部对齐并按内容收紧窗口高度，净桌页约 450、小工具页约 490）、随机字符串页两行布局在 460 宽窗口内完整可见、底部状态栏在窗口内。窗口位于所有屏幕之外时打开设置/小工具自动拉回。Intel 未实机运行；发布包为临时签名，未公证。
+
 ## 0.8.0 验证范围
 
 380 项逻辑断言通过：在 0.7.1 已有回归基础上，新增程序坞单击策略（身份歧义必放行、账本合并去重、恢复失败项保留）与小工具核心逻辑（UUID 数量与格式边界、随机字符集归属与唯一性、JSON 格式化/压缩/顶层片段/中文保持、空输入与非法输入）。构建、临时签名、`plutil -lint` 与双份源码类型检查通过。页签式窗口、ESC 开关与快捷键开关在本机 macOS 真机验证通过；真机交互实测范围以对应 Release 说明为准。
@@ -83,6 +87,7 @@ JINGZHUO_UNIVERSAL=1 zsh build.sh
 | `Sources/SystemBars.swift` | 菜单栏、程序坞自动隐藏 |
 | `Sources/Shortcut.swift` | 快捷键注册与录入 |
 | `Sources/SettingsView.swift` | 设置界面 |
+| `Sources/ToolsWindow.swift` | 小工具与页签式窗口 |
 | `Sources/AppModel.swift` | 状态、权限和偏好设置 |
 | `Sources/main.swift` | 应用生命周期与菜单 |
 | `Sources/EscapeClose.swift` | 保留的 ESC 实验实现，本版停用 |

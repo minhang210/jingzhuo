@@ -221,8 +221,8 @@ struct SettingsView: View {
                     Text("版本号：\(version)").font(.system(size: 11)).foregroundStyle(.secondary)
                 }.padding(.top, 2)
             }
-            .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 16)
-        .frame(minWidth: 294, idealWidth: 460).frame(minHeight: 300)
+            .padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 16)
+        .frame(minWidth: 294, idealWidth: 460).frame(minHeight: 300, alignment: .top)
         .background(Color(nsColor: .windowBackgroundColor))
         .alert("操作未完成", isPresented: $model.showErrorAlert) {
             if !model.trusted { Button("窗口控制授权", action: model.openAccessibility) }

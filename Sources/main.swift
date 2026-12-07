@@ -47,26 +47,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.contentView = NSHostingView(rootView: MainTabsView(model: model, toolsModel: ToolsModel(), router: router))
         window.center()
 
-        // 切页签时同步窗口标题；宽度未手动改动时自动换宽（净桌 460 / 小工具 720），
-        // 净桌页再按内容实际高度收紧窗口，避免底部留白。
-        tabCancellable = router.$tab.sink { [weak self] tab in
+        // 切页签时同步窗口标题；两页同宽（460），高度统一按内容实际高度收紧，避免底部留白。
+        // receive(on:) 把窗口调整推迟到下一个主循环，先让 SwiftUI 提交页签内容切换，
+        // 避免在 willSet 阶段同步改窗口尺寸导致内容视图更新事务被丢弃（页签点一次不切换）。
+        // 缩放不再使用动画：动画期间的内容更新同样可能丢失。
+        tabCancellable = router.$tab.receive(on: DispatchQueue.main).sink { [weak self] tab in
             guard let self, let window = self.window else { return }
             window.title = tab == .tools ? "小工具" : "净桌"
-            let targetWidth: CGFloat = tab == .tools ? 720 : 460
-            let otherWidth: CGFloat = tab == .tools ? 460 : 720
-            if abs(window.frame.width - otherWidth) < 1 {
-                var frame = window.frame
-                frame.origin.y += frame.height - (tab == .tools ? 560 : 560)
-                frame.size = NSSize(width: targetWidth, height: 560)
-                window.setFrame(frame, display: true, animate: true)
-            }
-            if tab == .desk { self.fitDeskHeight(after: 0.4) }
+            self.fitContentHeight(after: 0.4)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.fitDeskHeight(after: 0) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.fitContentHeight(after: 0) }
         // 折叠区展开/收起改变净桌页内容高度时，同步收紧窗口。
         foldCancellables = [model.$windowExpanded, model.$barsExpanded].map { publisher in
             publisher.dropFirst().debounce(for: .milliseconds(120), scheduler: DispatchQueue.main)
-                .sink { [weak self] _ in self?.fitDeskHeight(after: 0.05) }
+                .sink { [weak self] _ in self?.fitContentHeight(after: 0.05) }
         }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -104,19 +98,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         barsItem.title = "隐藏/展开菜单栏和程序坞    \(model.barsShortcut.display)"
         barsItem.isEnabled = !model.barsBusy && !model.isRecording && !model.barTargets.isEmpty
     }
-    // 按净桌页实际内容高度收紧窗口（顶部位置不动），内容过短时保底 470。
-    private func fitDeskHeight(after delay: TimeInterval) {
+    // 按当前页实际内容高度收紧窗口（顶部位置不动），内容过短时保底 420；两页统一 460 宽。
+    private func fitContentHeight(after delay: TimeInterval) {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, let window = self.window, router.tab == .desk else { return }
+            guard let self, let window = self.window else { return }
             guard let hosting = window.contentView as? NSHostingView<MainTabsView> else { return }
             let fit = hosting.fittingSize
             guard fit.height > 200 else { return }
             let height = max(420, fit.height)
             guard abs(window.frame.height - height) > 1 else { return }
             var frame = window.frame
+            if abs(frame.width - 460) > 1 { frame.size.width = 460 }
             frame.origin.y += frame.height - height
             frame.size.height = height
             window.setFrame(frame, display: true, animate: false)
+        }
+    }
+
+    // 窗口若恢复到了所有屏幕之外（例如上次退出时被系统移到屏幕外），拉回屏幕中央。
+    private func ensureOnscreen() {
+        guard let window = window else { return }
+        let frame = window.frame
+        if !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) {
+            window.center()
         }
     }
 
@@ -124,6 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard window != nil else { return }
         router.tab = .desk
         if window.isMiniaturized { window.deminiaturize(nil) }
+        ensureOnscreen()
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         model.updateLoginStatus()
     }
@@ -131,6 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard window != nil else { return }
         router.tab = .tools
         if window.isMiniaturized { window.deminiaturize(nil) }
+        ensureOnscreen()
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
     }
     @objc func minimizeAll() { model.toggleWindows() }
@@ -140,7 +146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func resetShortcut() { _ = model.saveShortcut(.standard) }
     @objc func quit() { NSApp.terminate(nil) }
     @objc func about() {
-        NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "净桌", .applicationVersion: "0.8.0", .version: "17", .credits: NSAttributedString(string: "独立快捷键控制窗口与系统栏。\n手动打开窗口后，开始新一轮收起。")])
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "净桌", .applicationVersion: "0.8.4", .version: "21", .credits: NSAttributedString(string: "独立快捷键控制窗口与系统栏。\n手动打开窗口后，开始新一轮收起。")])
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { showSettings(); return true }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
