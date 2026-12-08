@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // 小工具窗口：UUID、时间戳、随机字符串、JSON 四个工具页签。
@@ -96,6 +97,21 @@ final class ToolsModel: ObservableObject {
         jsonInput = ""
         jsonOutput = ""
         setStatus("已清空 JSON 内容", error: false)
+    }
+
+    // 直接写入系统剪贴板，不依赖「编辑」菜单的 ⌘C 派发。
+    func copy(_ text: String, label: String) {
+        guard !text.isEmpty else {
+            setStatus("没有可复制的内容。", error: true)
+            return
+        }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        guard pasteboard.setString(text, forType: .string) else {
+            setStatus("复制失败，请重试。", error: true)
+            return
+        }
+        setStatus("已复制\(label)", error: false)
     }
 }
 
@@ -210,9 +226,11 @@ struct ToolsView: View {
                     .help("勾选时保留 UUID 中的横杠，否则输出 32 位无横杠格式")
                 Text(model.uuidHyphenated ? "带横杠" : "无横杠").foregroundStyle(.secondary)
             }
-            hint("每行一个结果，生成后可以直接鼠标拖选复制。")
+            hint("每行一个结果，可以拖选复制，或点「复制结果」整段复制。")
             outputBox("生成结果", text: $model.uuidOutput)
-            actionBar(primary: "生成 UUID", primaryAction: { model.generateUUIDs() }, clearAction: { model.clearUUID() })
+            actionBar(primary: "生成 UUID", primaryAction: { model.generateUUIDs() },
+                      copyAction: { model.copy(model.uuidOutput, label: " UUID 结果") },
+                      clearAction: { model.clearUUID() })
         }
         .padding(16)
     }
@@ -223,7 +241,9 @@ struct ToolsView: View {
         VStack(spacing: 10) {
             hint("点击刷新，获取当前本地时间、Unix 秒级时间戳和毫秒级时间戳。")
             outputBox("当前时间", text: $model.timestampOutput)
-            actionBar(primary: "刷新时间", primaryAction: { model.refreshTimestamp() }, clearAction: { model.clearTimestamp() })
+            actionBar(primary: "刷新时间", primaryAction: { model.refreshTimestamp() },
+                      copyAction: { model.copy(model.timestampOutput, label: "时间戳") },
+                      clearAction: { model.clearTimestamp() })
         }
         .padding(16)
     }
@@ -252,7 +272,9 @@ struct ToolsView: View {
             }
             hint("每行生成一条随机字符串，使用系统安全随机源。")
             outputBox("生成结果", text: $model.randomOutput)
-            actionBar(primary: "生成字符串", primaryAction: { model.generateRandom() }, clearAction: { model.clearRandom() })
+            actionBar(primary: "生成字符串", primaryAction: { model.generateRandom() },
+                      copyAction: { model.copy(model.randomOutput, label: "随机字符串") },
+                      clearAction: { model.clearRandom() })
         }
         .padding(16)
     }
@@ -274,6 +296,10 @@ struct ToolsView: View {
             HStack {
                 Spacer()
                 Button("清空") { model.clearJSON() }
+                if !model.jsonOutput.isEmpty {
+                    Button("复制结果") { model.copy(model.jsonOutput, label: " JSON 结果") }
+                        .help("把处理结果整段写入系统剪贴板")
+                }
                 Button("压缩 JSON") { model.processJSON(pretty: false) }
                 Button("格式化 JSON") { model.processJSON(pretty: true) }
                     .keyboardShortcut(.defaultAction)
@@ -303,9 +329,14 @@ struct ToolsView: View {
             .background(Color(nsColor: .textBackgroundColor).clipShape(RoundedRectangle(cornerRadius: 6)))
     }
 
-    private func actionBar(primary: String, primaryAction: @escaping () -> Void, clearAction: @escaping () -> Void) -> some View {
+    private func actionBar(primary: String, primaryAction: @escaping () -> Void,
+                           copyAction: (() -> Void)? = nil, clearAction: @escaping () -> Void) -> some View {
         HStack {
             Spacer()
+            if let copyAction {
+                Button("复制结果", action: copyAction)
+                    .help("把结果整段写入系统剪贴板")
+            }
             Button("清空", action: clearAction)
             Button(primary, action: primaryAction).keyboardShortcut(.defaultAction)
         }

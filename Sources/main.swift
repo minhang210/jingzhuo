@@ -34,6 +34,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         root.submenu?.addItem(NSMenuItem.separator())
         root.submenu?.addItem(withTitle: "隐藏净桌", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         root.submenu?.addItem(withTitle: "退出净桌", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        // 标准「编辑」菜单：⌘C/⌘V/⌘A/⌘X/⌘Z 这些快捷键并不是系统自动提供的，
+        // 而是靠菜单项把 copy:/paste:/selectAll:/cut:/undo:/redo: 这些 responder chain
+        // action 派发出去。缺少该菜单时文本框虽然能选中文字，但按 ⌘C 没有任何目标可派发，
+        // 表现为「能选中却复制不了」。
+        let editMenu = NSMenu(title: "编辑")
+        let editItem = NSMenuItem(title: "编辑", action: nil, keyEquivalent: ""); editItem.submenu = editMenu; menu.addItem(editItem)
+        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = editMenu.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(NSMenuItem.separator())
+        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+
         let windowMenu = NSMenu(title: "窗口")
         let windowItem = NSMenuItem(title: "窗口", action: nil, keyEquivalent: ""); windowItem.submenu = windowMenu; menu.addItem(windowItem)
         windowMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
@@ -146,7 +161,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func resetShortcut() { _ = model.saveShortcut(.standard) }
     @objc func quit() { NSApp.terminate(nil) }
     @objc func about() {
-        NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "净桌", .applicationVersion: "0.8.4", .version: "21", .credits: NSAttributedString(string: "独立快捷键控制窗口与系统栏。\n手动打开窗口后，开始新一轮收起。")])
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "净桌", .applicationVersion: "0.8.5", .version: "22", .credits: NSAttributedString(string: "独立快捷键控制窗口与系统栏。\n手动打开窗口后，开始新一轮收起。")])
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { showSettings(); return true }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
