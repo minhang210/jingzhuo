@@ -12,12 +12,13 @@ enum DockClickPreference {
     }
 }
 
-// 程序坞图标偏好：缺省关闭，即净桌只在菜单栏常驻、不占程序坞位置。
+// 程序坞图标偏好：缺省开启，净桌在程序坞有自己的图标，可用 ⌘Tab 切换；
+// 用户可关掉它，退回只留菜单栏的形态。
 // 键名与 0.6.x 的 showAppDock.v1 刻意区分：旧键已被移除，不复用其语义与存量值。
 enum AppDockPreference {
     static let key = "appDockVisible.v1"
     static func load(from defaults: UserDefaults = .standard) -> Bool {
-        (defaults.object(forKey: key) as? Bool) ?? false
+        (defaults.object(forKey: key) as? Bool) ?? true
     }
     static func save(_ value: Bool, to defaults: UserDefaults = .standard) {
         defaults.set(value, forKey: key)

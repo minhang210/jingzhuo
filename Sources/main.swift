@@ -96,7 +96,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         statusItem.menu = statusMenu
         model.onStateChanged = { [weak self] in self?.refreshMenu() }
         refreshMenu()
-        _ = NSApp.setActivationPolicy(.accessory)
+        // 激活策略已在 main.swift 启动时按偏好设定（默认 .regular，有程序坞图标）；
+        // 此处不再强制改回 .accessory，否则偏好会被启动流程覆盖。
         if !CommandLine.arguments.contains("--background") && !SMLoginItemStarted() { showSettings() }
     }
 
