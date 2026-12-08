@@ -12,6 +12,18 @@ enum DockClickPreference {
     }
 }
 
+// 程序坞图标偏好：缺省关闭，即净桌只在菜单栏常驻、不占程序坞位置。
+// 键名与 0.6.x 的 showAppDock.v1 刻意区分：旧键已被移除，不复用其语义与存量值。
+enum AppDockPreference {
+    static let key = "appDockVisible.v1"
+    static func load(from defaults: UserDefaults = .standard) -> Bool {
+        (defaults.object(forKey: key) as? Bool) ?? false
+    }
+    static func save(_ value: Bool, to defaults: UserDefaults = .standard) {
+        defaults.set(value, forKey: key)
+    }
+}
+
 // 一次物理单击的会话状态。时间来自 CGEvent.timestamp（单调时钟，纳秒换算为秒）。
 struct DockClickSession {
     struct Press {

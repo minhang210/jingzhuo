@@ -21,6 +21,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var minimizeMode = MinimizeMode.load(from: .standard)
     @Published private(set) var dockClickEnabled = DockClickPreference.load(from: .standard)
     @Published private(set) var escCloseEnabled = UserDefaults.standard.object(forKey: "escCloseEnabled.v1") as? Bool ?? false
+    @Published private(set) var appDockVisible = AppDockPreference.load(from: .standard)
     @Published private(set) var windowsHotKeyEnabled = UserDefaults.standard.object(forKey: "windowsHotKeyEnabled.v1") as? Bool ?? true
     @Published private(set) var barsHotKeyEnabled = UserDefaults.standard.object(forKey: "barsHotKeyEnabled.v1") as? Bool ?? true
     @Published var loginEnabled = false
@@ -255,6 +256,21 @@ final class AppModel: ObservableObject {
         } else {
             escapeMonitor?.stop(); escapeMonitor = nil
         }
+    }
+
+    // MARK: - 程序坞图标（显式开关，默认关闭）
+
+    // 切换激活策略：.regular 会在程序坞占一个图标并可被 ⌘Tab 切换；.accessory 只留菜单栏项。
+    // setActivationPolicy 返回 false 表示系统拒绝，此时不改状态、不落盘，保持与界面一致。
+    func setAppDockVisible(_ visible: Bool) {
+        guard appDockVisible != visible else { return }
+        guard NSApp.setActivationPolicy(visible ? .regular : .accessory) else {
+            setMessage("程序坞图标设置未能修改，请重试。", error: true)
+            return
+        }
+        appDockVisible = visible
+        AppDockPreference.save(visible, to: .standard)
+        setMessage(visible ? "已显示程序坞图标。" : "已隐藏程序坞图标，仅保留菜单栏。")
     }
 
     private func startEscapeMonitor(quiet: Bool) {

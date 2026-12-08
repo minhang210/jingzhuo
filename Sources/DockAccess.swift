@@ -85,8 +85,12 @@ enum DockGeometry {
 }
 
 enum DockIdentity {
+    // 排除自身：开启程序坞图标后净桌自身也是 .regular，若不过滤，
+    // 单击自己的程序坞图标会被当成「收起该应用」，把净桌自己的设置窗口收掉。
+    // 过滤后自身图标解析不出 pid，走 .pass，交还系统默认的激活行为。
     static func runningRegularApps() -> [NSRunningApplication] {
-        NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && !$0.isTerminated }
+        NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier != getpid() }
     }
 
     static func applications() -> [(pid: pid_t, name: String?)] {

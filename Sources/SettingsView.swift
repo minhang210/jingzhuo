@@ -176,6 +176,18 @@ struct SettingsView: View {
                                isOn: Binding(get: { model.escCloseEnabled }, set: { model.setEscCloseEnabled($0) }))
                             .labelsHidden().toggleStyle(.switch).controlSize(.small)
                     }.frame(minHeight: 32)
+                    rowDivider
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("在程序坞显示图标").font(.system(size: 13))
+                            Text("关闭时净桌只留在菜单栏；开启后可用 ⌘Tab 切换")
+                                .font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Toggle("在程序坞显示图标",
+                               isOn: Binding(get: { model.appDockVisible }, set: { model.setAppDockVisible($0) }))
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    }.frame(minHeight: 32)
                 }
 
                 // MARK: 收起/展开窗口
