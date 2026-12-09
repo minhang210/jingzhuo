@@ -919,37 +919,38 @@ do {
     let other = DockIcon(frame: CGRect(x: 60, y: 0, width: 60, height: 60), title: "B", subrole: "AXApplicationDockItem")
     var session = DockClickSession()
     expect(session.current == nil, "session starts with no press")
-    session.beginPress(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: 7)
+    session.beginPress(DockClickSession.Press(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: 7, action: .collapse(7)))
     let valid = session.endPress(location: CGPoint(x: 32, y: 31), time: 100.3, releasedIcon: icon)
     expect(valid?.pid == 7 && valid?.time == 100, "short click keeps target pid and monotonic timestamp")
+    expect(valid?.action == .collapse(7), "press keeps the action decided at mouse-down")
     expect(session.current == nil, "completed press is consumed")
-    session.beginPress(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: 7)
+    session.beginPress(DockClickSession.Press(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: 7, action: .collapse(7)))
     expect(session.endPress(location: CGPoint(x: 35, y: 30), time: 100.3, releasedIcon: icon) == nil,
            "displacement of five points is a drag, not a click")
-    session.beginPress(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: 7)
+    session.beginPress(DockClickSession.Press(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: 7, action: .collapse(7)))
     expect(session.endPress(location: CGPoint(x: 34.9, y: 30), time: 100.3, releasedIcon: icon)?.pid == 7,
            "displacement below five points stays a click")
-    session.beginPress(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: 7)
+    session.beginPress(DockClickSession.Press(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: 7, action: .collapse(7)))
     expect(session.endPress(location: CGPoint(x: 30, y: 30), time: 100.6, releasedIcon: icon) == nil,
            "press held for six tenths of a second is released untouched")
-    session.beginPress(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: 7)
+    session.beginPress(DockClickSession.Press(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: 7, action: .collapse(7)))
     expect(session.endPress(location: CGPoint(x: 30, y: 30), time: 100.59, releasedIcon: icon)?.pid == 7,
            "press shorter than six tenths is a click")
-    session.beginPress(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: 7)
+    session.beginPress(DockClickSession.Press(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: 7, action: .collapse(7)))
     session.noteMovement(location: CGPoint(x: 36, y: 30))
     expect(session.endPress(location: CGPoint(x: 36, y: 30), time: 100.2, releasedIcon: icon) == nil,
            "drag event invalidates a pending press")
-    session.beginPress(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: 7)
+    session.beginPress(DockClickSession.Press(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: 7, action: .collapse(7)))
     session.noteMovement(location: CGPoint(x: 33, y: 30))
     expect(session.endPress(location: CGPoint(x: 33, y: 30), time: 100.2, releasedIcon: icon)?.pid == 7,
            "small movement below drag threshold is harmless")
-    session.beginPress(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: 7)
+    session.beginPress(DockClickSession.Press(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: 7, action: .collapse(7)))
     expect(session.endPress(location: CGPoint(x: 92, y: 30), time: 100.2, releasedIcon: other) == nil,
            "release on a different icon is never a click")
     var fresh = DockClickSession()
     expect(fresh.endPress(location: CGPoint(x: 30, y: 30), time: 100, releasedIcon: icon) == nil,
            "mouseUp without a press passes through")
-    session.beginPress(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: nil)
+    session.beginPress(DockClickSession.Press(location: CGPoint(x: 30, y: 30), time: 100, icon: icon, pid: nil, action: .pass))
     let anonymous = session.endPress(location: CGPoint(x: 30, y: 30), time: 100.2, releasedIcon: icon)
     expect(anonymous != nil && anonymous?.pid == nil, "unresolved identity never yields a target pid")
 }
@@ -973,6 +974,17 @@ do {
            "unknown frontmost falls back to ledger decision")
     expect(DockClickPolicy.decide(targetPID: 100, frontmostPID: nil, ledgerCount: 0, busy: false) == .pass,
            "unknown frontmost without ledger passes through")
+    // 接管判据：只有会真正执行收起/恢复的点击才吞掉按下，否则 Dock 收不到抬起会弹长按菜单。
+    expect(DockClickPolicy.intercepts(DockClickPolicy.decide(targetPID: 100, frontmostPID: 100, ledgerCount: 0, busy: false)),
+           "collapse decision intercepts the press")
+    expect(DockClickPolicy.intercepts(DockClickPolicy.decide(targetPID: 100, frontmostPID: 200, ledgerCount: 1, busy: false)),
+           "restore decision intercepts the press")
+    expect(!DockClickPolicy.intercepts(DockClickPolicy.decide(targetPID: 100, frontmostPID: 200, ledgerCount: 0, busy: false)),
+           "system activation is never intercepted")
+    expect(!DockClickPolicy.intercepts(DockClickPolicy.decide(targetPID: nil, frontmostPID: 100, ledgerCount: 2, busy: false)),
+           "unknown identity is never intercepted")
+    expect(!DockClickPolicy.intercepts(DockClickPolicy.decide(targetPID: 100, frontmostPID: 100, ledgerCount: 1, busy: true)),
+           "busy state is never intercepted")
 }
 
 do {

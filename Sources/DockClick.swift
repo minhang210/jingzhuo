@@ -32,12 +32,22 @@ struct DockClickSession {
         let time: TimeInterval
         let icon: DockIcon
         let pid: pid_t?
+        // 按下时定下的动作；抬起阶段直接执行它，不再重新判断。
+        let action: DockClickAction
+
+        init(location: CGPoint, time: TimeInterval, icon: DockIcon, pid: pid_t?, action: DockClickAction) {
+            self.location = location
+            self.time = time
+            self.icon = icon
+            self.pid = pid
+            self.action = action
+        }
     }
 
     private(set) var current: Press?
 
-    mutating func beginPress(location: CGPoint, time: TimeInterval, icon: DockIcon, pid: pid_t?) {
-        current = Press(location: location, time: time, icon: icon, pid: pid)
+    mutating func beginPress(_ press: Press) {
+        current = press
     }
 
     mutating func noteMovement(location: CGPoint) {
@@ -74,6 +84,15 @@ enum DockClickPolicy {
         if targetPID == frontmostPID { return .collapse(targetPID) }
         return ledgerCount > 0 ? .restore(targetPID) : .pass
     }
+
+    // 是否需要吞掉这次按下。只有确定要收起或恢复时才接管整次点击；
+    // 放行的点击必须把按下也交还 Dock，否则它收不到抬起，会当成按住不放而弹出长按菜单。
+    static func intercepts(_ action: DockClickAction) -> Bool {
+        switch action {
+        case .collapse, .restore: return true
+        case .pass: return false
+        }
+    }
 }
 
 final class DockClickController {
@@ -93,8 +112,11 @@ final class DockClickController {
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
     private var reenableTimes: [TimeInterval] = []
+    private var holdReplay: DispatchWorkItem?
     private static let reenableWindow: TimeInterval = 60
     private static let reenableLimit = 5
+    // 回放事件的自定义标记，用于在事件回调里识别并放行自己补发的那次按下。
+    private static let replayMarker: Int64 = 0x4A5A_4443
 
     init(onCollapseApp: @escaping (pid_t) -> Void,
          onRestoreApp: @escaping (pid_t) -> Void,
@@ -142,7 +164,7 @@ final class DockClickController {
         if let tap { CGEvent.tapEnable(tap: tap, enable: false); CFMachPortInvalidate(tap) }
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
         tap = nil; source = nil
-        session = DockClickSession()
+        resetSession()
         reenableTimes.removeAll()
         cache.invalidate()
     }
@@ -157,55 +179,110 @@ final class DockClickController {
             reenableTap()
             return Unmanaged.passUnretained(event)
         }
+        // 自己回放出去的按下事件带标记，直接交还系统，避免被再次接管形成循环。
+        if event.getIntegerValueField(.eventSourceUserData) == Self.replayMarker {
+            return Unmanaged.passUnretained(event)
+        }
         // 按住 Control 的左键等同于右键，交给系统处理。
         if event.flags.contains(.maskControl) {
-            session = DockClickSession()
+            resetSession()
             return Unmanaged.passUnretained(event)
         }
         switch type {
         case .leftMouseDown:
-            recordPress(event)
+            // 只有确定会执行收起/恢复时才吞掉按下。若只吞抬起而放行按下，
+            // Dock 会认为按键一直没松开，随后弹出本该只属于长按/右键的菜单。
+            if let press = beginIntercept(event) {
+                session.beginPress(press)
+                scheduleHoldReplay()
+                return nil
+            }
+            resetSession()
         case .leftMouseDragged:
+            guard let press = session.current else { break }
             // 拖拽重排一律放行，同时使进行中的单击会话失效。
             session.noteMovement(location: event.location)
+            if session.current == nil {
+                // 已判定为拖拽：把这次按下补回系统，后续拖拽与抬起按原生行为处理。
+                cancelHoldReplay()
+                replayPress(at: press.location)
+            }
         case .leftMouseUp:
-            if commitPress(event) { return nil } // 吞掉本次 mouseUp
+            cancelHoldReplay()
+            // 用按下时定下的动作，避免抬起瞬间状态变化导致「已吞掉却什么都不做」。
+            if let press = takeClick(event) {
+                perform(press)
+                return nil // 整次点击已被接管，抬起同样不交给 Dock
+            }
         default:
             break
         }
         return Unmanaged.passUnretained(event)
     }
 
-    private func recordPress(_ event: CGEvent) {
-        guard isEnabled() else { session = DockClickSession(); return }
+    // 按下时判断是否接管：禁用、非应用图标、身份不明、策略放行都交还系统。
+    // 命中即固定动作，抬起阶段不再重新决策。
+    private func beginIntercept(_ event: CGEvent) -> DockClickSession.Press? {
+        guard isEnabled() else { return nil }
         let point = event.location
-        guard let layout = currentLayout(), let icon = DockGeometry.hitIcon(at: point, in: layout) else {
-            session = DockClickSession()
-            return
-        }
-        guard icon.subrole == "AXApplicationDockItem", icon.title != nil else {
-            session = DockClickSession()
-            return
-        }
-        let pid = DockIdentity.pid(title: icon.title, applications: DockIdentity.applications())
-        session.beginPress(location: point, time: Self.seconds(of: event), icon: icon, pid: pid)
+        guard let layout = currentLayout(), let icon = DockGeometry.hitIcon(at: point, in: layout),
+              icon.subrole == "AXApplicationDockItem", icon.title != nil else { return nil }
+        guard let pid = DockIdentity.pid(title: icon.title, applications: DockIdentity.applications()) else { return nil }
+        let action = DockClickPolicy.decide(targetPID: pid, frontmostPID: frontmostPID(),
+                                            ledgerCount: hasDockLedger(pid) ? 1 : 0,
+                                            busy: isBusy())
+        guard DockClickPolicy.intercepts(action) else { return nil }
+        return DockClickSession.Press(location: point, time: Self.seconds(of: event), icon: icon, pid: pid, action: action)
     }
 
-    private func commitPress(_ event: CGEvent) -> Bool {
-        guard isEnabled() else { session = DockClickSession(); return false }
+    private func takeClick(_ event: CGEvent) -> DockClickSession.Press? {
+        guard isEnabled() else { resetSession(); return nil }
         let point = event.location
         let releasedIcon = currentLayout().flatMap { DockGeometry.hitIcon(at: point, in: $0) }
         guard let press = session.endPress(location: point, time: Self.seconds(of: event), releasedIcon: releasedIcon),
-              let pid = press.pid, press.icon.subrole == "AXApplicationDockItem" else { return false }
-        switch DockClickPolicy.decide(targetPID: pid, frontmostPID: frontmostPID(),
-                                      ledgerCount: hasDockLedger(pid) ? 1 : 0, busy: isBusy()) {
-        case .collapse(let target):
-            onCollapseApp(target); return true
-        case .restore(let target):
-            onRestoreApp(target); return true
-        case .pass:
-            return false
+              press.icon.subrole == "AXApplicationDockItem" else { return nil }
+        return press
+    }
+
+    private func perform(_ press: DockClickSession.Press) {
+        switch press.action {
+        case .collapse(let target): onCollapseApp(target)
+        case .restore(let target): onRestoreApp(target)
+        case .pass: break
         }
+    }
+
+    // 按住超过单击时限说明用户要的是长按菜单，把这次按下补回给 Dock，
+    // 让它按原生节奏弹出菜单，而不是被我们吞掉后彻底没有反应。
+    private func scheduleHoldReplay() {
+        cancelHoldReplay()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, let press = self.session.current else { return }
+            self.session = DockClickSession()
+            self.replayPress(at: press.location)
+        }
+        holdReplay = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + DockClickPolicy.maxPressDuration, execute: item)
+    }
+
+    private func cancelHoldReplay() {
+        holdReplay?.cancel()
+        holdReplay = nil
+    }
+
+    private func resetSession() {
+        cancelHoldReplay()
+        session = DockClickSession()
+    }
+
+    // 向系统补发一次带标记的按下，使 Dock 拿到完整的按下→拖拽/抬起序列。
+    private func replayPress(at point: CGPoint) {
+        let source = CGEventSource(stateID: .hidSystemState)
+        guard let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown,
+                                 mouseCursorPosition: point, mouseButton: .left) else { return }
+        down.setIntegerValueField(.eventSourceUserData, value: Self.replayMarker)
+        down.setIntegerValueField(.mouseEventClickState, value: 1)
+        down.post(tap: .cghidEventTap)
     }
 
     private func currentLayout() -> DockLayout? {
