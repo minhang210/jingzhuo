@@ -120,7 +120,8 @@ enum AppTab {
 }
 
 final class TabRouter: ObservableObject {
-    @Published var tab: AppTab = .desk
+    // 默认页是小工具页：用户打开的净桌窗口除非明确点了设置（菜单、⌘,），否则落在工具页。
+    @Published var tab: AppTab = .tools
 }
 
 struct MainTabsView: View {

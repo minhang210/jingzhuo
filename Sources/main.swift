@@ -55,7 +55,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.mainMenu = menu; NSApp.windowsMenu = windowMenu
 
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 560), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "净桌"; window.isReleasedWhenClosed = false
+        // 标题跟默认页（小工具）保持一致，避免首帧出现「净桌」标题配小工具内容。
+        window.title = router.tab == .tools ? "小工具" : "净桌"; window.isReleasedWhenClosed = false
         window.setContentSize(NSSize(width: 460, height: 560))
         window.contentMinSize = NSSize(width: 460, height: 470)
         window.delegate = self
@@ -98,7 +99,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         refreshMenu()
         // 激活策略已在 main.swift 启动时按偏好设定（默认 .regular，有程序坞图标）；
         // 此处不再强制改回 .accessory，否则偏好会被启动流程覆盖。
-        if !CommandLine.arguments.contains("--background") && !SMLoginItemStarted() { showSettings() }
+        // 启动落地页交给 OpenPolicy：用户主动打开（单击程序坞图标、Finder 双击）落在「小工具」页，
+        // 登录项与 --background 保持隐藏。净桌日常最常用的是工具页，设置是低频入口，
+        // 留在菜单项与 ⌘, 里进入即可。
+        switch OpenPolicy.landing(reason: .resolve(backgroundFlag: CommandLine.arguments.contains("--background"),
+                                                   launchedAsLoginItem: SMLoginItemStarted())) {
+        case .tools: showTools()
+        case .desk: showSettings()
+        case .hidden: break
+        }
     }
 
     private func SMLoginItemStarted() -> Bool {
@@ -154,6 +163,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if window.isMiniaturized { window.deminiaturize(nil) }
         ensureOnscreen()
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        // 与 showSettings 保持一致：登录项状态可能在应用运行期间被用户改动，
+        // 打开窗口时重新读一次，切到设置页看到的勾选状态才是最新的。
+        model.updateLoginStatus()
+    }
+    // 只回到前台，不改页签（窗口可见时单击程序坞图标走这里）。
+    private func showCurrent() {
+        guard window != nil else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        ensureOnscreen()
+        window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
     }
     @objc func minimizeAll() { model.toggleWindows() }
     @objc func restore() { model.restoreWindows() }
@@ -162,9 +181,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func resetShortcut() { _ = model.saveShortcut(.standard) }
     @objc func quit() { NSApp.terminate(nil) }
     @objc func about() {
-        NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "净桌", .applicationVersion: "0.8.7", .version: "24", .credits: NSAttributedString(string: "独立快捷键控制窗口与系统栏。\n手动打开窗口后，开始新一轮收起。")])
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "净桌", .applicationVersion: "0.8.8", .version: "25", .credits: NSAttributedString(string: "独立快捷键控制窗口与系统栏。\n手动打开窗口后，开始新一轮收起。")])
     }
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { showSettings(); return true }
+    // 单击程序坞图标：窗口已关闭、已最小化或应用被隐藏时打开「小工具」页；
+    // 窗口本来就摆在屏幕上时只回到前台，保留用户正在看的页签，不把他从设置页硬拽走。
+    // 判据用窗口自身状态而不是 hasVisibleWindows —— 最小化时系统仍报 true，
+    // 但用户看到的窗口已经收进程序坞，那属于「重新打开」。
+    // 落地页与启动流程共用 OpenPolicy，两条入口不会各说各话。
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        let showing = window != nil && WindowPresence.isShowing(visible: window.isVisible, miniaturized: window.isMiniaturized)
+        switch OpenPolicy.reopenLanding(windowShowing: showing) {
+        case .tools: showTools()
+        case .keepCurrent: showCurrent()
+        }
+        return true
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if model?.barsBusy == true {

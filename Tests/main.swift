@@ -1224,4 +1224,45 @@ do {
     } else { expect(false, "top-level boolean fragment succeeds") }
 }
 
-print("PASS: \(checks) assertions; partial-batch recovery, uncertainty isolation, state reset, dock click policy, toolbox core and preserved features.")
+// 打开落地页策略：单击程序坞图标 / 从程序坞、Finder 启动都落在「小工具」页；
+// 登录项与 --background 不弹窗，保持隐藏。两条入口（启动与 reopen）共用同一策略。
+do {
+    expect(OpenReason.resolve(backgroundFlag: false, launchedAsLoginItem: false) == .userOpen,
+           "plain launch counts as a user open")
+    expect(OpenReason.resolve(backgroundFlag: true, launchedAsLoginItem: false) == .background,
+           "background flag wins over user open")
+    expect(OpenReason.resolve(backgroundFlag: true, launchedAsLoginItem: true) == .background,
+           "background flag wins over login item")
+    expect(OpenReason.resolve(backgroundFlag: false, launchedAsLoginItem: true) == .loginItem,
+           "login item launch is recognised")
+
+    expect(OpenPolicy.landing(reason: .userOpen) == .tools,
+           "user open lands on the toolbox page")
+    expect(OpenPolicy.landing(reason: .loginItem) == .hidden,
+           "login item launch stays hidden")
+    expect(OpenPolicy.landing(reason: .background) == .hidden,
+           "background launch stays hidden")
+    // 设置页只从菜单项与 ⌘, 进入，任何自动打开都不落在它上面。
+    expect(OpenPolicy.landing(reason: .userOpen) != .desk,
+           "no automatic path lands on the settings page")
+
+    expect(OpenPolicy.reopenLanding(windowShowing: false) == .tools,
+           "dock icon click without a showing window opens the toolbox")
+    expect(OpenPolicy.reopenLanding(windowShowing: true) == .keepCurrent,
+           "dock icon click with a showing window keeps the current tab")
+
+    // 最小化的窗口系统仍报 hasVisibleWindows=true，但用户看到的是收进程序坞的窗口，
+    // 所以判定必须用窗口自身的 visible 与 miniaturized，而不是那个 flag。
+    expect(!WindowPresence.isShowing(visible: true, miniaturized: true),
+           "minimized window does not count as showing")
+    expect(WindowPresence.isShowing(visible: true, miniaturized: false),
+           "on-screen window counts as showing")
+    expect(!WindowPresence.isShowing(visible: false, miniaturized: false),
+           "closed window does not count as showing")
+    expect(!WindowPresence.isShowing(visible: false, miniaturized: true),
+           "hidden and minimized window does not count as showing")
+    expect(OpenPolicy.reopenLanding(windowShowing: WindowPresence.isShowing(visible: true, miniaturized: true)) == .tools,
+           "dock icon click on a minimized window opens the toolbox")
+}
+
+print("PASS: \(checks) assertions; partial-batch recovery, uncertainty isolation, state reset, dock click policy, open landing policy, toolbox core and preserved features.")
